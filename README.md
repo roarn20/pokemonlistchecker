@@ -56,13 +56,20 @@ Also included:
 
 | Source | Used for | Key needed |
 |---|---|---|
-| [TCGdex](https://tcgdex.dev) | Sets and cards for English and Japanese, card pictures, **TCGplayer** prices (English cards), **Cardmarket** prices (Japanese and English cards), TCGplayer product numbers for direct buy links | No |
+| **TCGplayer** daily prices, via [TCGCSV](https://tcgcsv.com) | Every card's TCGplayer price (market, low, mid, high) for English and Japanese sets, published on this site by the daily job (`data/prices/`) | No |
+| [TCGdex](https://tcgdex.dev) | Sets and cards for English, Japanese and Chinese, card pictures, **Cardmarket** prices, and TCGplayer prices as a backup when the daily file doesn't have a card | No |
 | [pokemontcg.io](https://pokemontcg.io) | English backup if TCGdex can't be reached | Optional |
 | TCGplayer image server | Pictures for cards TCGdex has no scan of yet (common for brand-new sets) | No |
 | [PriceCharting API](https://www.pricecharting.com/api-documentation) | Optional ungraded / PSA 10 prices | Yes (paid PriceCharting subscription) |
 | [open.er-api.com](https://open.er-api.com), with [Frankfurter](https://frankfurter.app) as backup | Exchange rates | No |
 
 The **Market price** setting uses the TCGplayer market price when there is one, and the Cardmarket trend price (converted from euros) when there isn't. **Cardmarket only** uses Cardmarket for every card.
+
+#### Why prices come from the daily file, not straight from TCGdex
+
+TCGdex copies TCGplayer's prices once a day, but a day late: its prices always match TCGplayer's from the day before. It also has no TCGplayer prices at all for Japanese cards, so those used to show Cardmarket's European prices. The daily job reads TCGplayer's own price list (through TCGCSV, which copies it every day around 20:00 UTC) and publishes each set's prices on this site. The app uses those first, so prices match what TCGplayer shows, and the cards, set totals, the up / down badges and the collection value all come from the same numbers. TCGdex is still used for the card lists, pictures, Cardmarket prices, and for any card the daily file doesn't have (Chinese sets, a few promos, and cards in trainer kits that share a number).
+
+The status line under the set says where the prices came from and when they were published, e.g. "Prices: TCGplayer · published Dec 16, 12:06 PM".
 
 ### English names for Japanese cards
 
@@ -89,9 +96,9 @@ Japanese "Mirror" prints are the regular reverse holo and are merged with it. Wh
 
 ### Daily refresh
 
-Card prices themselves update once a day at the source: TCGplayer's prices around 20:00 UTC, and TCGdex (where the app gets each card's price) around 23:50 UTC. The app checks for them every 30 seconds while it's open and reloads the set when they change.
+TCGplayer's prices update once a day, around 20:00 UTC. While the app is open it checks every 30 seconds, and checks this site's price list every 2 minutes, so a new day's prices show up on their own.
 
-A GitHub Actions workflow (`.github/workflows/refresh-data.yml`) runs both scripts every day at 21:41 UTC, after TCGplayer's daily price update. It commits any changes, and Cloudflare redeploys the site. You can also run it from the repo's **Actions** tab, or locally with `python3 tools/build_japanese_names.py` and `python3 tools/build_variants.py`.
+A GitHub Actions workflow (`.github/workflows/refresh-data.yml`) runs both scripts when TCGplayer has published new prices. GitHub starts scheduled jobs late, often by hours, so it checks six times a day (from 20:37 UTC). Each check first asks TCGCSV whether anything is new, and stops within seconds if not. When there is, it commits the new data and Cloudflare redeploys the site. You can also run it from the repo's **Actions** tab, or locally with `python3 tools/build_japanese_names.py` and `python3 tools/build_variants.py`.
 
 ### Cloud sync
 
@@ -126,7 +133,7 @@ The sources publish new prices about once a day (TCGdex around midnight UTC). Ev
 ### Limits
 
 - **TCGplayer's own API is closed to new developers**, and the free TCGplayer data dump (TCGCSV) can't be read from a web page. TCGplayer prices come through TCGdex instead.
-- **Japanese cards don't have TCGplayer prices** in any free source a web page can use. They show Cardmarket (European market) prices converted to your currency. Their TCGplayer button opens the exact Japanese product on TCGplayer when TCGdex knows it, and a search by card number otherwise.
+- **Japanese cards** get TCGplayer's prices from the daily file for every set TCGplayer lists (about 95 sets, from around 2017 on). Older Japanese sets, and Chinese sets, show Cardmarket (European market) prices converted to your currency. The TCGplayer button opens the exact product when it's known, and a search by card number otherwise.
 - **Pictures:** TCGdex doesn't have scans for some recent sets. English cards fall back to TCGplayer's photo. Japanese cards do too when TCGdex has the TCGplayer product number, otherwise they show "No image".
 - **PSA / graded prices** come from PriceCharting, which needs your own paid API key (Settings → PriceCharting API token). There's no free source of graded prices that a web page can use. Without a key, the card window links to recent PSA 10 and PSA 9 sales on eBay and to the card's PriceCharting page. PriceCharting allows 1 request per second and licenses its data for personal use, so the app sends one request every 1.25 seconds and saves results for a day. Opening a card takes one or two requests. Whole-set lookups only run when you choose a PriceCharting price in the Price menu, and take a few minutes.
 - **Cardmarket recent-sales chart:** TCGdex occasionally links a card to the wrong Cardmarket product (often the regular print of a special art card). When Cardmarket and TCGplayer differ by more than three times, the card window warns that the Cardmarket numbers may be for a different version.

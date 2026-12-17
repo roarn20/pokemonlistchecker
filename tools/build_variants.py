@@ -21,6 +21,11 @@ Writes:
                                        "counts": {"sv08.5": [180, ...]}}  (cards priced that day)
                                       (day = days since 1970-01-01, UTC). The first run fills in the last
                                       30 days from TCGCSV's daily price archives (needs: pip install py7zr).
+  data/prices/<lang>/<set id>.json    today's TCGplayer prices for every card in the set, so the app shows
+                                      TCGplayer's current prices (TCGdex's copy is a day behind, and has none
+                                      for Japanese cards): {"updated": TCGCSV time, "cards": {"161": [productId,
+                                      {"Holofoil": [market, low, mid, high]}]}}  (key = number without zeros)
+  data/prices/index.json              {"updated": TCGCSV time, "sets": {"en": [set ids], "ja": [...]}}
 
 Standard library only, except py7zr for the one-off backfill of set totals (skipped without it).
 Run from the repo root:  python3 tools/build_variants.py
@@ -181,6 +186,48 @@ def archive_prices(day, keys):
         return None
 
 
+def tcgcsv_updated():
+    """When TCGCSV last copied TCGplayer's prices, e.g. "2026-12-16T20:06:25+00:00" ("" if unknown)."""
+    try:
+        req = urllib.request.Request("https://tcgcsv.com/last-updated.txt", headers={"User-Agent": "pokemon-set-price-tracker/1.0"})
+        text = urllib.request.urlopen(req, timeout=30).read().decode().strip()[:40]
+        # "+0000" -> "+00:00": the standard form, which every browser (Safari too) can read
+        return dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%S%z").isoformat()
+    except Exception:
+        return ""
+
+
+def write_prices(group_sid, cards_by_num, raw, updated):
+    """Every matched set's TCGplayer prices, one small file per set."""
+    index = {"updated": updated, "sets": {}}
+    for lang in CATS:
+        out_dir = os.path.join(DATA, "prices", lang)
+        keep = set()
+        for key, sid in sorted(group_sid.items(), key=lambda kv: kv[1]):
+            if key[0] != lang or raw.get(key) is None:
+                continue
+            by_pid = {}
+            for r in raw[key]:
+                vals = [r.get(k) for k in ("marketPrice", "lowPrice", "midPrice", "highPrice")]
+                vals = [round(v, 2) if isinstance(v, (int, float)) and v > 0 else None for v in vals]
+                if any(v is not None for v in vals):
+                    by_pid.setdefault(r.get("productId"), {})[r.get("subTypeName") or "Normal"] = vals
+            cards = {}
+            for num, pid in (cards_by_num.get(key) or {}).items():
+                if pid is not None and pid in by_pid:
+                    cards[num] = [pid, dict(sorted(by_pid[pid].items(), key=lambda kv: print_rank(kv[0])))]
+            if cards:
+                write(os.path.join(out_dir, f"{sid}.json"), {"updated": updated, "cards": cards})
+                keep.add(f"{sid}.json")
+        if os.path.isdir(out_dir):
+            for f in os.listdir(out_dir):
+                if f.endswith(".json") and f not in keep:
+                    os.remove(os.path.join(out_dir, f))
+        index["sets"][lang] = sorted(k[:-5] for k in keep)
+        print(f"{lang}: TCGplayer prices for {len(keep)} sets")
+    write(os.path.join(DATA, "prices", "index.json"), index)
+
+
 def update_totals(group_sid, bases, live_rows, live_day):
     series = {}  # lang -> sid -> {day: (cents, cards priced)}
     for lang in CATS:
@@ -255,7 +302,7 @@ def main():
         sys.exit("Too many TCGplayer sets couldn't be read; not updating anything.")
 
     # Special prints per TCGplayer set: number -> [(label, productId)]; and each card's own product
-    specials, counts, bases = {}, {}, {}
+    specials, counts, bases, cards_by_num = {}, {}, {}, {}
     for (lang, gid), prods in products.items():
         if prods is None:
             continue
@@ -268,10 +315,15 @@ def main():
         counts[(lang, gid)] = len(bynum)
         found = {}
         base_ids = []
+        card_pid = cards_by_num[(lang, gid)] = {}
         for number, items in bynum.items():
             labelled = [(labels(str(p.get("name") or ""), number), p) for p in items]
             base = min(labelled, key=lambda x: (len(x[0]), len(str(x[1].get("name") or ""))))
             base_ids.append(base[1].get("productId"))
+            # Two different cards with the same number and no special label (some trainer kits): can't tell
+            # which is which by number, so leave those to TCGdex.
+            plain = {core(str(p.get("name") or ""), number) for lab, p in labelled if not (lab - base[0])}
+            card_pid[num_key(number)] = base[1].get("productId") if len(plain) == 1 else None
             if len(items) < 2:
                 continue
             base_core = core(str(base[1].get("name") or ""), number)
@@ -390,12 +442,13 @@ def main():
     with cf.ThreadPoolExecutor(8) as ex:
         for key, rows in ex.map(fetch_prices, need):
             raw[key] = rows
+    stamp_full = tcgcsv_updated()
     try:
-        stamp = urllib.request.urlopen(urllib.request.Request("https://tcgcsv.com/last-updated.txt", headers={"User-Agent": "pokemon-set-price-tracker/1.0"}), timeout=30).read().decode()[:10]
-        live_day = (dt.date.fromisoformat(stamp) - EPOCH).days
+        live_day = (dt.date.fromisoformat(stamp_full[:10]) - EPOCH).days
     except Exception:
         live_day = (dt.datetime.now(dt.timezone.utc).date() - EPOCH).days
     update_totals(group_sid, bases, raw, live_day)
+    write_prices(group_sid, cards_by_num, raw, stamp_full)
 
     # Catalog changes since the last run
     catalog = {}

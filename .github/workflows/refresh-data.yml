@@ -1,14 +1,18 @@
-# Every day: refresh the card data this site serves from data/ (Cloudflare redeploys on push).
+# Refresh the card data this site serves from data/ (Cloudflare redeploys on push), each time
+# TCGplayer publishes new prices (once a day, usually around 20:00 UTC):
 #  - tools/build_japanese_names.py: English names for Japanese cards, so new sets get them.
-#  - tools/build_variants.py: special prints (Poké Ball / Master Ball patterns, stamps...) with
-#    today's prices, every set's daily total (for the "up / down" badge next to the set total),
+#  - tools/build_variants.py: today's TCGplayer price for every card (data/prices/), special prints
+#    (Poké Ball / Master Ball patterns, stamps...), every set's daily total (for the "up / down" badge),
 #    and the catalog log the Updates tab shows (new sets, new cards, new prints).
+#
+# GitHub starts scheduled jobs late, sometimes by many hours, so this checks several times a day.
+# A check stops within seconds when TCGplayer hasn't published anything new since the last run.
 name: Refresh card data
 
 on:
   schedule:
-    - cron: "41 21 * * *" # daily, 21:41 UTC (after TCGplayer's daily price update)
-  workflow_dispatch:
+    - cron: "37 20,21,23,2,6,12 * * *" # UTC
+  workflow_dispatch: # "Run workflow" on the Actions tab always does a full refresh
 
 permissions:
   contents: write
@@ -28,17 +32,35 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Anything new from TCGplayer?
+        id: check
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import datetime as dt, json, urllib.request
+          req = urllib.request.Request("https://tcgcsv.com/last-updated.txt", headers={"User-Agent": "pokemon-set-price-tracker/1.0"})
+          try:
+              latest = dt.datetime.strptime(urllib.request.urlopen(req, timeout=30).read().decode().strip(), "%Y-%m-%dT%H:%M:%S%z")
+              have = dt.datetime.fromisoformat(json.load(open("data/prices/index.json"))["updated"])
+              print("new=" + ("true" if latest > have else "false"))
+          except Exception:
+              print("new=true")  # can't tell: refresh anyway
+          EOF
+          cat "$GITHUB_OUTPUT"
+
       - name: English names for Japanese cards
+        if: ${{ steps.check.outputs.new == 'true' || github.event_name == 'workflow_dispatch' }}
         run: python3 tools/build_japanese_names.py
 
-      - name: Special prints, set totals and catalog changes
-        if: ${{ !cancelled() }} # still runs if the names step failed
+      - name: Prices, special prints, set totals and catalog changes
+        id: build
+        # still runs if the names step failed
+        if: ${{ !cancelled() && (steps.check.outputs.new == 'true' || github.event_name == 'workflow_dispatch') }}
         run: |
           pip install --quiet py7zr # reads TCGCSV's price archives to fill in any missed days of set totals
           python3 tools/build_variants.py
 
       - name: Commit changes
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.check.outputs.new == 'true' || github.event_name == 'workflow_dispatch') }}
         run: |
           if [ -z "$(git status --porcelain data)" ]; then
             echo "No changes."
